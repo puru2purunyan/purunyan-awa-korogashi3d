@@ -103,6 +103,18 @@
     background:rgba(255,255,255,.25); border:2px dashed rgba(255,255,255,.8);
     touch-action:none;
   }
+  #dragRing, #dragDot {
+    position:absolute; z-index:13; pointer-events:none; border-radius:50%;
+    transform:translate(-50%,-50%); display:none;
+  }
+  #dragRing {
+    width:92px; height:92px; border:3px solid rgba(255,255,255,.9);
+    background:rgba(255,255,255,.18); box-shadow:0 4px 16px rgba(20,90,130,.25);
+  }
+  #dragDot {
+    width:38px; height:38px; background:rgba(30,155,216,.85);
+    border:3px solid #fff; box-shadow:0 4px 12px rgba(20,90,130,.35);
+  }
   #errorBox { z-index:40; background:rgba(20,50,70,.55); }
   #errorText { font-size:12px; font-weight:700; color:#b03030; word-break:break-all; margin:10px 0 16px; text-align:left; }
   #loading { z-index:30; background:linear-gradient(180deg,#bfeaff,#e6f7ff); }
@@ -118,12 +130,11 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
-    "postprocessing": "https://cdn.jsdelivr.net/npm/postprocessing@6.39.7/build/index.js",
-    "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs",
-    "animejs": "https://cdn.jsdelivr.net/npm/animejs@5.1.0/dist/modules/index.js",
-    "zzfx": "https://cdn.jsdelivr.net/npm/zzfx@1.4.0/ZzFX.js",
-    "nipplejs": "https://cdn.jsdelivr.net/npm/nipplejs@1.0.4/dist/index.mjs"
+    "three": "./lib/three.module.js",
+    "postprocessing": "./lib/postprocessing.js",
+    "@dimforge/rapier3d-compat": "./lib/rapier.mjs",
+    "zzfx": "./lib/zzfx.js",
+    "nipplejs": "./lib/nipplejs.mjs"
   }
 }
 </script>
@@ -151,8 +162,10 @@
 </div>
 
 <div id="hint">指でドラッグして ころがそう！</div>
+<div id="dragRing"></div>
+<div id="dragDot"></div>
 <div id="stickZone" class="hidden"></div>
-<div id="version">v1</div>
+<div id="version">v2</div>
 
 <div class="overlay" id="loading">
   <div class="card">
@@ -242,10 +255,11 @@ const ACCEL = 17;
 const BUBBLE_COUNT = 9;
 const THORN_COUNT = 5;
 const BEST_KEY = 'purunyan-awa-korogashi3d-best';
-const SET_KEY = 'purunyan-awa-korogashi3d-settings';
+const SET_KEY = 'purunyan-awa-korogashi3d-settings-v2';
 
 // ---------- 状態 ----------
-const settings = Object.assign({ sound: true, bloom: !(TEST || IDLE) || params.get('bloom') === '1', stick: false },
+const IS_TOUCH = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+const settings = Object.assign({ sound: true, bloom: (!IS_TOUCH && !(TEST || IDLE)) || params.get('bloom') === '1', stick: false },
   JSON.parse(localStorage.getItem(SET_KEY) || '{}'));
 let best = parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0;
 let state = 'loading'; // loading / ready / playing / result
@@ -271,17 +285,16 @@ function updateHud() {
 }
 
 // ---------- 任意ライブラリ（失敗してもゲームは続く） ----------
-let animateFn = null, zzfxFn = null, nippleLib = null, composer = null, bloomPass = null;
+let zzfxFn = null, nippleLib = null, composer = null, bloomPass = null;
 async function loadOptional() {
-  try { const m = await import('animejs'); animateFn = m.animate || null; } catch (e) { console.warn('animejs', e); }
   try { const m = await import('zzfx'); zzfxFn = m.zzfx || m.default || null; } catch (e) { console.warn('zzfx', e); }
   try { const m = await import('nipplejs'); nippleLib = m.default || m; } catch (e) { console.warn('nipplejs', e); }
 }
 function popAnim(el, scale) {
-  if (animateFn) { try { animateFn(el, { scale: [scale, 1], duration: 260, ease: 'outBack' }); return; } catch (e) {} }
+  try { el.animate([{ transform: 'scale(' + scale + ')' }, { transform: 'scale(1)' }], { duration: 260, easing: 'cubic-bezier(.34,1.56,.64,1)' }); } catch (e) {}
 }
 function cardAnim(el) {
-  if (animateFn) { try { animateFn(el, { scale: [0.85, 1], opacity: [0, 1], duration: 380, ease: 'outBack' }); } catch (e) {} }
+  try { el.animate([{ transform: 'scale(.85)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }], { duration: 380, easing: 'cubic-bezier(.34,1.56,.64,1)' }); } catch (e) {}
 }
 
 // ---------- 音 ----------
@@ -563,6 +576,7 @@ async function initPhysics() {
 
 // ---------- ブルーム ----------
 async function initBloom() {
+  if (composer || !settings.bloom) return;
   try {
     const PP = await import('postprocessing');
     composer = new PP.EffectComposer(renderer);
@@ -585,26 +599,74 @@ async function initBloom() {
 let dragId = null, dragStart = null;
 const dragVec = { x: 0, z: 0 };
 renderer.domElement.style.touchAction = 'none';
-container.addEventListener('pointerdown', (e) => {
-  unlockAudio();
-  if (settings.stick || state !== 'playing') return;
-  dragId = e.pointerId;
-  dragStart = { x: e.clientX, y: e.clientY };
-  dragVec.x = 0; dragVec.z = 0;
-});
-window.addEventListener('pointermove', (e) => {
-  if (dragId !== e.pointerId || !dragStart) return;
-  const dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
-  const len = Math.hypot(dx, dy);
-  const max = 90;
-  const s = len > 6 ? Math.min(len, max) / max : 0;
-  if (len > 0) { dragVec.x = (dx / len) * s; dragVec.z = (dy / len) * s; }
-});
-function endDrag(e) {
-  if (dragId === e.pointerId) { dragId = null; dragStart = null; dragVec.x = 0; dragVec.z = 0; }
+const dragRing = $('dragRing'), dragDot = $('dragDot');
+function showDrag(x, y) {
+  dragRing.style.display = 'block';
+  dragDot.style.display = 'block';
+  dragRing.style.left = dragStart.x + 'px';
+  dragRing.style.top = dragStart.y + 'px';
+  const dx = x - dragStart.x, dy = y - dragStart.y;
+  const len = Math.hypot(dx, dy), max = 46;
+  const s = len > max ? max / len : 1;
+  dragDot.style.left = (dragStart.x + dx * s) + 'px';
+  dragDot.style.top = (dragStart.y + dy * s) + 'px';
 }
-window.addEventListener('pointerup', endDrag);
-window.addEventListener('pointercancel', endDrag);
+function hideDrag() {
+  dragRing.style.display = 'none';
+  dragDot.style.display = 'none';
+}
+function beginDrag(id, x, y) {
+  unlockAudio();
+  if (settings.stick || state !== 'playing' || dragId !== null) return false;
+  dragId = id;
+  dragStart = { x, y };
+  dragVec.x = 0; dragVec.z = 0;
+  showDrag(x, y);
+  return true;
+}
+function moveDrag(id, x, y) {
+  if (dragId !== id || !dragStart) return;
+  const dx = x - dragStart.x, dy = y - dragStart.y;
+  const len = Math.hypot(dx, dy);
+  const max = 70;
+  const s = len > 4 ? Math.min(len, max) / max : 0;
+  if (len > 0) { dragVec.x = (dx / len) * s; dragVec.z = (dy / len) * s; }
+  else { dragVec.x = 0; dragVec.z = 0; }
+  showDrag(x, y);
+}
+function endDrag(id) {
+  if (dragId === id) {
+    dragId = null; dragStart = null; dragVec.x = 0; dragVec.z = 0;
+    hideDrag();
+  }
+}
+function isButtonTarget(e) {
+  return e.target && e.target.closest && e.target.closest('button');
+}
+// pointer系（マウス・対応ブラウザ）
+window.addEventListener('pointerdown', (e) => {
+  if (isButtonTarget(e)) return;
+  beginDrag('p' + e.pointerId, e.clientX, e.clientY);
+});
+window.addEventListener('pointermove', (e) => moveDrag('p' + e.pointerId, e.clientX, e.clientY));
+window.addEventListener('pointerup', (e) => endDrag('p' + e.pointerId));
+window.addEventListener('pointercancel', (e) => endDrag('p' + e.pointerId));
+// touch系フォールバック（iOSアプリ内ブラウザ等でpointerドラッグが届かない場合）
+window.addEventListener('touchstart', (e) => {
+  if (isButtonTarget(e)) return;
+  const t = e.changedTouches[0];
+  if (t && beginDrag('t' + t.identifier, t.clientX, t.clientY)) e.preventDefault();
+}, { passive: false });
+window.addEventListener('touchmove', (e) => {
+  for (const t of e.changedTouches) moveDrag('t' + t.identifier, t.clientX, t.clientY);
+  if (dragId !== null) e.preventDefault();
+}, { passive: false });
+window.addEventListener('touchend', (e) => {
+  for (const t of e.changedTouches) endDrag('t' + t.identifier);
+});
+window.addEventListener('touchcancel', (e) => {
+  for (const t of e.changedTouches) endDrag('t' + t.identifier);
+});
 window.addEventListener('keydown', (e) => { keys[e.key.toLowerCase()] = true; unlockAudio(); });
 window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
 
@@ -670,14 +732,6 @@ function popup(worldPos, text, cls) {
   el.style.left = ((v.x * 0.5 + 0.5) * window.innerWidth) + 'px';
   el.style.top = ((-v.y * 0.5 + 0.5) * window.innerHeight) + 'px';
   document.body.appendChild(el);
-  if (animateFn) {
-    try {
-      animateFn(el, { translateY: [0, -56], opacity: [1, 0], scale: [1.25, 1], duration: 850, ease: 'outCubic',
-        onComplete: () => el.remove() });
-      setTimeout(() => el.remove(), 1200);
-      return;
-    } catch (e) {}
-  }
   el.animate([
     { transform: 'translate(-50%,-50%) scale(1.25)', opacity: 1 },
     { transform: 'translate(-50%,-160%) scale(1)', opacity: 0 }
@@ -779,7 +833,7 @@ function refreshButtons() {
   stb.classList.toggle('off', !settings.stick);
 }
 $('soundBtn').addEventListener('click', () => { unlockAudio(); settings.sound = !settings.sound; saveSettings(); refreshButtons(); if (settings.sound) playSound('bubble'); });
-$('bloomBtn').addEventListener('click', () => { settings.bloom = !settings.bloom; saveSettings(); refreshButtons(); });
+$('bloomBtn').addEventListener('click', () => { settings.bloom = !settings.bloom; saveSettings(); refreshButtons(); if (settings.bloom) initBloom(); });
 $('stickBtn').addEventListener('click', () => { settings.stick = !settings.stick; saveSettings(); refreshButtons(); setupStick(); });
 $('startBtn').addEventListener('click', startGame);
 $('retryBtn').addEventListener('click', startGame);
@@ -980,7 +1034,7 @@ window.__game = {
   },
   setBot(v) { botOn = !!v; },
   playerPos() { const p = playerBody.translation(); return { x: p.x, y: p.y, z: p.z }; },
-  libs: () => ({ anime: !!animateFn, zzfx: !!zzfxFn, nipple: !!nippleLib, bloom: !!composer }),
+  libs: () => ({ zzfx: !!zzfxFn, nipple: !!nippleLib, bloom: !!composer }),
   scene, renderer, camera
 };
 </script>
